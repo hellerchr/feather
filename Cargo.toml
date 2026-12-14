@@ -1,0 +1,53 @@
+[package]
+name = "feather"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+description = "Minimal headless agent with skill-scoped delegation"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+cognitive_complexity = "warn"
+too_many_lines = "warn"
+struct_excessive_bools = "warn"
+fn_params_excessive_bools = "warn"
+redundant_clone = "warn"
+dbg_macro = "warn"
+todo = "warn"
+print_stderr = "allow"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+crossterm = { version = "0.29", default-features = false, features = ["events", "bracketed-paste"] }
+mermaid-text = "0.58"
+pulldown-cmark = { version = "0.13", default-features = false }
+rquickjs = "0.15"
+rustix = { version = "1", features = ["fs", "process", "system"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+toml = { version = "0.9", default-features = false, features = ["std", "parse", "serde"] }
+unicode-segmentation = "1.13"
+unicode-width = "0.2"
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+uuid = { version = "1", features = ["v7", "serde"] }
+wait-timeout = "0.2"
+yaml_serde = "0.10"
+
+[dev-dependencies]
+syn = { version = "3", default-features = false, features = ["full", "parsing", "visit"] }
+tiny_http = "0.12"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+debug = 0
+

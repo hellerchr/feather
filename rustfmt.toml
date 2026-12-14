@@ -1,0 +1,2 @@
+# Stable rustfmt only; defaults otherwise. Edition comes from Cargo.toml.
+style_edition = "2024"

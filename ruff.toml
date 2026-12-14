@@ -1,0 +1,7 @@
+target-version = "py311"
+line-length = 100
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+# ruff format owns line length; long string literals are fine.
+ignore = ["E501"]
