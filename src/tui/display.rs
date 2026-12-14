@@ -308,6 +308,8 @@ pub(super) struct Live {
     pub started: Instant,
     pub active: Vec<((u64, String), String)>,
     pub agents: usize,
+    /// The main agent has replied and only waits for its background agents.
+    pub waiting: bool,
     pub rows: Vec<String>,
     pub stream: markdown::Stream,
 }
@@ -317,6 +319,7 @@ impl Live {
             started: Instant::now(),
             active: Vec::new(),
             agents: 0,
+            waiting: false,
             rows: Vec::new(),
             stream: markdown::Stream::default(),
         }
@@ -325,15 +328,22 @@ impl Live {
         if n == 0 {
             return vec![];
         }
-        if !self.stream.is_empty() {
-            return connect(self.stream.preview(inner(width), n));
-        }
-        let mut lines = self.rows.clone();
-        lines.truncate(n.saturating_sub(2));
-        let state = if self.agents > 0 {
-            "Running"
+        // A streaming reply keeps the status line under it, so the screen never looks stuck.
+        let mut lines = if self.stream.is_empty() {
+            let mut rows = self.rows.clone();
+            rows.truncate(n.saturating_sub(2));
+            rows
+        } else {
+            connect(self.stream.preview(inner(width), n - 1))
+        };
+        let state = if self.waiting {
+            match self.agents {
+                0 => "Waiting for agents".to_owned(),
+                1 => "Waiting for 1 agent".to_owned(),
+                n => format!("Waiting for {n} agents"),
+            }
         } else if let Some((_, title)) = self.active.last() {
-            if n > 1 {
+            if n > 1 && self.stream.is_empty() {
                 lines.extend(connect_card(vec![row(
                     &title
                         .lines()
@@ -345,11 +355,11 @@ impl Live {
                     "46;46;49",
                 )]));
             }
-            "Running"
+            "Running".to_owned()
         } else {
             // The input has already committed the rail spacer. The placeholder
             // occupies the same row and text column as the first response.
-            "Thinking"
+            "Thinking".to_owned()
         };
         let t = self.started.elapsed();
         let color = if (t.as_millis() / 500).is_multiple_of(2) {
@@ -403,7 +413,9 @@ mod tests {
         live.stream.push("Hello");
         let writing = live.preview(80, 10);
         assert_eq!(idle.len(), 1);
-        assert_eq!(writing.len(), 1);
+        // The reply takes the status row's place and the status moves below it.
+        assert_eq!(writing.len(), 2);
+        assert!(writing[1].contains("Thinking"));
         assert_eq!(
             idle[0].split_once("Thinking").unwrap().0.width(),
             writing[0].split_once("Hello").unwrap().0.width()

@@ -48,6 +48,8 @@ enum Update {
     AgentEnd(u64, bool, u64, String),
     AgentResult(u64, String, String),
     Finish(String, u64),
+    /// The main agent's model request finished: its streamed reply is complete.
+    ModelEnd,
     Ask(Vec<crate::ask::Question>, mpsc::Sender<Vec<String>>),
 }
 impl Turn {
@@ -169,6 +171,7 @@ impl Turn {
                 field("reason")
             )),
             "context_edit" => Update::Note(field("detail").to_owned()),
+            "model_end" if number("id") == 0 => Update::ModelEnd,
             "result" => {
                 let status = field("status");
                 if !stream && status == "done" {
@@ -319,6 +322,7 @@ impl Chat {
         }
         self.poll_background()?;
         t.live.agents = self.editor.agents.running();
+        t.live.waiting = t.idle.load(Ordering::Relaxed);
         t.live.rows = self.editor.agents.live(screen_width(), 12);
         self.editor.draw(&t.info, Some(&mut t.live), &self.queue)?;
         Ok(())
