@@ -236,6 +236,11 @@ impl Session {
             path.symlink_metadata()?.is_file(),
             "expected a regular transcript file"
         );
+        let size = path.metadata()?.len();
+        ensure!(
+            size <= limit as u64,
+            "transcript is {size} bytes, over context_bytes={limit}; shorten it below the limit"
+        );
         let raw = read_text(File::open(path)?, limit)?;
         let items = if raw.trim_start().starts_with('[') {
             serde_json::from_str(&raw)?
