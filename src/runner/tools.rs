@@ -306,10 +306,18 @@ fn arguments(raw: &str) -> Result<Value> {
         return Ok(json!({}));
     }
     let value = serde_json::from_str::<Value>(raw).map_err(|e| {
-        anyhow::anyhow!(
-            "invalid JSON arguments ({} bytes, likely truncated): {e}; resend the complete call",
-            raw.len()
-        )
+        // Only an early end of input means the call was cut off. Anything else is
+        // malformed JSON, most often a backslash escape JSON does not allow (\. or \d).
+        if e.is_eof() {
+            anyhow::anyhow!(
+                "invalid JSON arguments ({} bytes, truncated): {e}; resend the complete call",
+                raw.len()
+            )
+        } else {
+            anyhow::anyhow!(
+                "invalid JSON arguments: {e}; a backslash in a JSON string must be \\\\, \\\" or \\n; fix the escaping and resend"
+            )
+        }
     })?;
     ensure!(value.is_object(), "tool arguments must be a JSON object");
     Ok(value)
@@ -329,6 +337,14 @@ mod tests {
         let text = format!("{err:#}");
         assert!(text.contains("invalid JSON arguments"), "{text}");
         assert!(text.contains("resend the complete call"), "{text}");
+    }
+
+    #[test]
+    fn bad_escape_is_not_called_truncated() {
+        let err = arguments(r#"{"command":"grep '\./scs' README.md"}"#).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(!text.contains("truncated"), "{text}");
+        assert!(text.contains("invalid escape"), "{text}");
     }
 
     #[test]

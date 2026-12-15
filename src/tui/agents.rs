@@ -55,8 +55,14 @@ impl Agent {
             Some((false, _)) => paint("38;5;210", "●"),
         }
     }
-    fn doing(&self) -> Option<&str> {
-        self.active.last()?.1.lines().next()
+    /// Always one line, so the live tree keeps a steady height between tools.
+    fn doing(&self) -> &str {
+        self.active
+            .last()
+            .map(|(_, t)| t.as_str())
+            .or_else(|| self.recent.back().map(|t| t.title.as_str()))
+            .and_then(|t| t.lines().next())
+            .unwrap_or("Working…")
     }
 }
 
@@ -290,14 +296,12 @@ impl Agents {
                 agent.mark(),
                 paint(&strong(), fit(&head, width.saturating_sub(8)))
             ));
-            if let Some(doing) = agent.doing() {
-                let doing = format!("{indent}  ⎿  {}", doing.replace('\t', " "));
-                lines.push(format!(
-                    "{} {}",
-                    paint(RULE, " │"),
-                    paint(MUTED, fit(&doing, width.saturating_sub(3)))
-                ));
-            }
+            let doing = format!("{indent}  ⎿  {}", agent.doing().replace('\t', " "));
+            lines.push(format!(
+                "{} {}",
+                paint(RULE, " │"),
+                paint(MUTED, fit(&doing, width.saturating_sub(3)))
+            ));
         }
         lines
     }

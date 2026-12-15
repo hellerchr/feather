@@ -141,12 +141,13 @@ impl<'a> Prompt<'a> {
                 .split_once(";base64,")
                 .context("expected base64 image")?;
             Source::Base64 { media_type, data }
-        } else {
-            ensure!(
-                url.starts_with("https://") || url.starts_with("http://"),
-                "invalid Claude image URL"
-            );
+        } else if url.starts_with("https://") || url.starts_with("http://") {
             Source::Url { url }
+        } else {
+            // An edited transcript may trim the URL ("[trimmed old output]");
+            // keep the turn alive instead of failing the whole request.
+            self.text("[image omitted: not a data: or http(s) URL]");
+            return Ok(());
         };
         self.bytes += url.len();
         self.blocks.push(Block::Image { source });
@@ -361,6 +362,15 @@ fn native_turn(content: &Value) -> Option<Turn> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn trimmed_image_url_becomes_text() {
+        let history = vec![Message::user("look".into(), vec!["[trimmed old output]".into()])];
+        let prompt = Prompt::new(&Message::system(String::new()), &history, &[]).unwrap();
+        let blocks = serde_json::to_string(&prompt.blocks).unwrap();
+        assert!(blocks.contains("image omitted"), "{blocks}");
+        assert!(!blocks.contains(r#""type":"image""#), "{blocks}");
+    }
 
     #[test]
     fn compact_history_links_parallel_results_without_leaking_reasoning() {
