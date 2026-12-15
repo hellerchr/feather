@@ -110,7 +110,7 @@ class Endpoint(BaseHTTPRequestHandler):
                     4: diagram_reply,
                     7: "should not arrive",
                     9: "Tool released",
-                    10: "Result received",
+                    10: "Result received: [OpenDocs](https://example.org/doc?a=1&b=2#part)",
                 }[n]
                 delta({"content": msg}, "stop")
             self.wfile.write(b"data: [DONE]\n\n")
@@ -411,6 +411,18 @@ test -t 0 && echo "Claude CLI: [$*]"
         wait("6579")
         type_line("show the result")
         wait("Result received")
+        (root / "xdg-open").write_text('#!/bin/sh\nprintf "%s\\n" "$@" > opened\n')
+        (root / "xdg-open").chmod(0o700)
+        tmux("send-keys", "F2")
+        wait("Click a web link")
+        visible = tmux("capture-pane", "-p")
+        assert "example.org" not in visible, visible
+        y, row = next((i, r) for i, r in enumerate(visible.splitlines(), 1) if "OpenDocs" in r)
+        x = row.index("OpenDocs") + 2
+        tmux("send-keys", "-l", f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
+        wait("Opening https://example.org")
+        time.sleep(0.1)
+        assert (root / "opened").read_text() == "https://example.org/doc?a=1&b=2#part\n"
         assert str(requests[-1]).count("6579") == 1
         type_line("!exec sleep 30")
         wait("1 shell · Ctrl+B")

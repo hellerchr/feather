@@ -50,6 +50,30 @@ fn record(entry: Shown) {
     });
 }
 
+/// Find the clicked cell in committed output, counting back from the composer.
+pub(super) fn link_above(mut distance: usize, col: usize, width: usize) -> Option<String> {
+    SHOWN.with_borrow(|(shown, _)| {
+        for entry in shown.iter().rev() {
+            let rendered;
+            let text = match entry {
+                Shown::Text(text) => text,
+                Shown::Render(render, _) => {
+                    rendered = render(width);
+                    &rendered
+                }
+            };
+            for line in text.split('\n').rev() {
+                let rows = markdown::cells(line).div_ceil(width + 1).max(1);
+                if distance <= rows {
+                    return markdown::link_at(line, (rows - distance) * (width + 1) + col);
+                }
+                distance -= rows;
+            }
+        }
+        None
+    })
+}
+
 pub(super) fn screen_width() -> usize {
     usize::from(crossterm::terminal::size().map_or(80, |s| s.0)).max(8) - 1
 }

@@ -44,6 +44,11 @@ struct FunctionPart {
 }
 
 impl Delta {
+    fn is_empty(&self) -> bool {
+        self.content.as_deref().is_none_or(str::is_empty)
+            && self.reasoning_content.as_deref().is_none_or(str::is_empty)
+            && self.tool_calls.as_ref().is_none_or(Vec::is_empty)
+    }
     fn append(self, msg: &mut WireMessage, emit: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
         if let Some(role) = self.role {
             ensure!(role == "assistant", "unexpected streaming role");
@@ -152,10 +157,14 @@ pub(super) fn read(
         let chunk: Chunk = serde_json::from_str(data).context("invalid chat completions stream")?;
         usage = chunk.usage.or(usage);
         for choice in chunk.choices.into_iter().filter(|v| v.index == 0) {
-            ensure!(
-                finish_reason.is_none(),
-                "received more content after finish_reason"
-            );
+            if finish_reason.is_some() {
+                // Some providers (e.g. OpenRouter) repeat finish_reason or send empty trailing deltas.
+                ensure!(
+                    choice.delta.is_empty(),
+                    "received more content after finish_reason"
+                );
+                continue;
+            }
             choice.delta.append(&mut message, emit)?;
             finish_reason = choice.finish_reason;
         }
@@ -183,4 +192,42 @@ pub(super) fn read(
         }],
         usage,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read;
+
+    fn run(chunks: &[&str]) -> anyhow::Result<String> {
+        let body: String = chunks.iter().map(|c| format!("data: {c}\n\n")).collect();
+        let mut out = String::new();
+        read(body.as_bytes(), &mut |s| {
+            out.push_str(s);
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    #[test]
+    fn ignores_empty_chunks_after_finish_reason() {
+        let out = run(&[
+            r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"hi"}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#,
+            "[DONE]",
+        ])
+        .unwrap();
+        assert_eq!(out, "hi");
+    }
+
+    #[test]
+    fn rejects_content_after_finish_reason() {
+        let err = run(&[
+            r#"{"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"content":"more"}}]}"#,
+            "[DONE]",
+        ])
+        .unwrap_err();
+        assert!(err.to_string().contains("after finish_reason"));
+    }
 }

@@ -1,6 +1,7 @@
 //! Inline composer: only redraw the area below the last committed output.
 mod edit;
 mod history;
+mod links;
 use super::{
     agents::Agents,
     clean, color_enabled,
@@ -146,6 +147,7 @@ pub(super) struct Editor {
     input: String,
     images: Vec<Rc<String>>,
     notice: Option<String>,
+    capture: Option<links::Capture>,
     pos: usize,
     selected: usize,
     dismissed: bool,
@@ -193,16 +195,7 @@ impl Picker {
 
 /// Terminal rows `line` takes at `width` columns once the terminal rewraps it.
 fn rows(line: &str, width: usize) -> usize {
-    let mut plain = String::new();
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            chars.by_ref().find(char::is_ascii_alphabetic);
-        } else {
-            plain.push(c);
-        }
-    }
-    plain.width().div_ceil(width.max(1)).max(1)
+    super::markdown::cells(line).div_ceil(width.max(1)).max(1)
 }
 
 pub(super) struct Submission {
@@ -920,8 +913,29 @@ impl Editor {
         if (busy || waiting || self.shells.running()) && !event::poll(interval)? {
             return Ok(Action::Idle);
         }
+        let event = event::read()?;
+        if self.capture.is_some() {
+            if let Event::Mouse(mouse) = event {
+                self.click_link(mouse)?;
+                return Ok(Action::Redraw);
+            }
+            self.capture = None;
+            if matches!(event, Event::Key(k) if matches!(k.code, Key::Esc | Key::F(2))) {
+                self.notice = None;
+                return Ok(Action::Redraw);
+            }
+        }
         self.notice = None;
-        match event::read()? {
+        match event {
+            Event::Key(k)
+                if k.code == Key::F(2)
+                    && k.kind == KeyEventKind::Press
+                    && self.picker.is_none()
+                    && self.search.is_none() =>
+            {
+                self.capture = Some(links::Capture::start()?);
+                self.notice = Some("Click a web link · Esc cancels".into());
+            }
             Event::Resize(_, _) => return Ok(Action::Resize),
             Event::Key(k) if k.kind != KeyEventKind::Release && self.picker.is_some() => {
                 return Ok(self.pick(k));

@@ -1,4 +1,4 @@
-//! Render model text, never raw terminal escapes or executable links.
+//! Render model text. Only Feather may emit terminal escapes.
 use super::{clean, editor::paint, theme};
 use pulldown_cmark::{CowStr, Event::*, Options, Parser, Tag, TagEnd};
 use std::fmt::Write as _;
@@ -6,8 +6,13 @@ use std::fmt::Write as _;
 mod table;
 
 pub(super) fn render(input: &str, width: usize) -> String {
+    render_with_links(input, width, super::color_enabled())
+}
+
+fn render_with_links(input: &str, width: usize, hyperlinks: bool) -> String {
     let mut r = Renderer {
         width,
+        hyperlinks,
         ..Renderer::default()
     };
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
@@ -16,17 +21,18 @@ pub(super) fn render(input: &str, width: usize) -> String {
             Start(tag) => r.start(tag),
             End(tag) => r.end(tag),
             TaskListMarker(done) => Some(if done { "☑ " } else { "☐ " }.to_string()),
-            Code(s) => Some(paint(theme::accent(), &s)),
+            Code(s) => Some(paint(theme::accent(), &clean(&s))),
             Text(s) if r.code => Some(
-                s.lines()
+                clean(&s)
+                    .lines()
                     .map(|line| format!("    {}", paint(theme::accent(), line)))
                     .collect::<Vec<_>>()
                     .join("\n"),
             ),
             Text(s) | Html(s) | InlineHtml(s) => Some(if r.styles.is_empty() {
-                s.into_string()
+                clean(&s)
             } else {
-                paint(&r.styles.join(";"), &s)
+                paint(&r.styles.join(";"), &clean(&s))
             }),
             HardBreak | SoftBreak => {
                 r.newline = 1;
@@ -39,7 +45,7 @@ pub(super) fn render(input: &str, width: usize) -> String {
             r.emit(&text);
         }
     }
-    clean_rendered(&r.out)
+    r.out
 }
 
 #[derive(Default)]
@@ -49,7 +55,8 @@ struct Renderer<'a> {
     table: Option<table::Table>,
     styles: Vec<String>,
     lists: Vec<Option<u64>>,
-    links: Vec<CowStr<'a>>,
+    hyperlinks: bool,
+    links: Vec<(CowStr<'a>, bool)>,
     quote: usize,
     code: bool,
     /// Line breaks owed before the next text.
@@ -62,6 +69,7 @@ impl<'a> Renderer<'a> {
         if self.lists.is_empty() { 2 } else { 1 }
     }
     fn start(&mut self, tag: Tag<'a>) -> Option<String> {
+        let is_link = matches!(tag, Tag::Link { .. });
         match tag {
             Tag::Table(align) => {
                 self.table = Some(table::Table::new(align, std::mem::take(&mut self.out)));
@@ -73,7 +81,8 @@ impl<'a> Renderer<'a> {
             Tag::Emphasis => self.styles.push("3".into()),
             Tag::Strikethrough => self.styles.push("9".into()),
             Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
-                self.links.push(dest_url);
+                let active = self.hyperlinks && is_link && web_url(&dest_url);
+                self.links.push((dest_url, active));
                 self.styles.push(format!("4;{}", theme::accent()));
             }
             Tag::BlockQuote(_) => self.quote += 1,
@@ -103,7 +112,7 @@ impl<'a> Renderer<'a> {
     fn end(&mut self, tag: TagEnd) -> Option<String> {
         match tag {
             TagEnd::TableCell => {
-                let cell = clean_rendered(&self.out);
+                let cell = std::mem::take(&mut self.out);
                 self.table
                     .as_mut()
                     .unwrap()
@@ -111,7 +120,6 @@ impl<'a> Renderer<'a> {
                     .last_mut()
                     .unwrap()
                     .push(cell);
-                self.out.clear();
             }
             TagEnd::Table => {
                 let mut t = self.table.take().unwrap();
@@ -124,11 +132,11 @@ impl<'a> Renderer<'a> {
             }
             TagEnd::Link | TagEnd::Image => {
                 self.styles.pop();
-                let url = self.links.pop()?;
-                if url.is_empty() || self.out.ends_with(url.as_ref()) {
+                let (url, active) = self.links.pop()?;
+                if active || url.is_empty() || self.out.ends_with(url.as_ref()) {
                     return None;
                 }
-                return Some(paint("2", &format!(" ({url})")));
+                return Some(paint("2", &format!(" ({})", clean(&url))));
             }
             TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough => {
                 self.styles.pop();
@@ -163,30 +171,83 @@ impl<'a> Renderer<'a> {
             self.out.push_str(&"│ ".repeat(self.quote));
         }
         self.newline = 0;
-        self.out.push_str(text);
+        if let Some((url, true)) = self.links.last() {
+            let _ = write!(self.out, "{LINK}{url}\x07{text}{CLOSE}");
+        } else {
+            self.out.push_str(text);
+        }
     }
 }
 
-fn clean_rendered(text: &str) -> String {
-    // Input is cleaned before rendering. Character entities can decode to controls,
-    // so only let our own SGR styles through.
-    let mut out = String::new();
-    for (i, s) in text.split('\x1b').enumerate() {
-        if i != 0
-            && super::color_enabled()
-            && let Some((attrs, _)) = s.strip_prefix('[').and_then(|s| s.split_once('m'))
-            && attrs.len() < 32
-            && attrs.chars().all(|c| c.is_ascii_digit() || c == ';')
-        {
-            out.push('\x1b');
-        }
-        out.push_str(&clean(s));
-    }
-    out
+const LINK: &str = "\x1b]8;;";
+const CLOSE: &str = "\x1b]8;;\x07";
+
+// Check the original spelling, including fragments, before embedding it in OSC 8.
+pub(super) fn web_url(url: &str) -> bool {
+    url.len() <= 4096
+        && url.bytes().all(|b| b.is_ascii_graphic() && b != b'\\')
+        && url.parse::<ureq::http::Uri>().is_ok_and(|uri| {
+            matches!(uri.scheme_str(), Some("http" | "https"))
+                && uri.host().is_some_and(|host| !host.is_empty())
+                && uri.authority().is_some_and(|a| !a.as_str().contains('@'))
+        })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{CLOSE, LINK, cells, link_at, render_with_links, styled_lines, web_url};
+
+    #[test]
+    fn links_wrap_by_label_and_close_on_each_row() {
+        let url = "https://example.com/a?x=3&y=4#part";
+        let text = render_with_links(&format!("[界abcde]({url})!"), 4, true);
+        let rows = styled_lines(&text, 4);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        for row in &rows {
+            assert_eq!(cells(row), 4);
+            assert_eq!(link_at(row, 1).as_deref(), Some(url));
+            assert_eq!(row.matches(CLOSE).count(), 1);
+        }
+        assert_eq!(link_at(&rows[1], 3), None);
+        let t = render_with_links(
+            "| Name | Qty |\n|---|---|\n| [abc](https://example.com) | 2 |",
+            30,
+            true,
+        );
+        assert!(
+            t.lines()
+                .all(|row| cells(row) == cells(t.lines().next().unwrap()))
+        );
+        assert_eq!(
+            link_at(t.lines().nth(3).unwrap(), 2).as_deref(),
+            Some("https://example.com")
+        );
+    }
+
+    #[test]
+    fn restricts_terminal_links_to_web_urls_and_sanitizes_entities() {
+        for url in [
+            "file:///tmp/x",
+            "javascript:alert",
+            "https://a@b",
+            "https://",
+            "https://a/\x07",
+            "https://a/\x1b]52;;",
+            "https://a/\u{9c}",
+        ] {
+            assert!(!web_url(url), "{url:?}");
+        }
+        let t = render_with_links(
+            "[x](file:///tmp/x) &#27;]8;;https://bad&#7; `\x1b[2J`",
+            80,
+            true,
+        );
+        assert!(!t.contains(LINK) && !t.contains('\x07') && !t.contains("\x1b[2J"));
+        assert_eq!(
+            render_with_links("[web](https://example.com)", 80, false),
+            "web (https://example.com)"
+        );
+    }
     #[test]
     fn wraps_words_with_hanging_indent_and_spaces_blocks() {
         let text = super::render("Intro:\n\n- **One:** alpha beta gamma delta\n\nAfter.", 20);
@@ -257,6 +318,7 @@ impl Stream {
 // Wrap at word boundaries and hang continuation rows under list and quote text.
 enum Piece<'a> {
     Style(&'a str),
+    Link(&'a str),
     Text(&'a str, usize),
 }
 
@@ -268,6 +330,13 @@ fn pieces(text: &str) -> Vec<Piece<'_>> {
     for (i, piece) in text.split('\x1b').enumerate() {
         let mut part = piece;
         if i > 0
+            && let Some((url, s)) = piece
+                .strip_prefix("]8;;")
+                .and_then(|s| s.split_once('\x07'))
+        {
+            part = s;
+            pieces.push(Piece::Link(url));
+        } else if i > 0
             && let Some((code, s)) = piece.split_once('m')
         {
             part = s;
@@ -276,6 +345,31 @@ fn pieces(text: &str) -> Vec<Piece<'_>> {
         pieces.extend(part.graphemes(true).map(|g| Piece::Text(g, g.width())));
     }
     pieces
+}
+
+pub(super) fn cells(text: &str) -> usize {
+    pieces(text)
+        .iter()
+        .map(|p| if let Piece::Text(_, n) = p { *n } else { 0 })
+        .sum()
+}
+
+pub(super) fn link_at(text: &str, col: usize) -> Option<String> {
+    let mut link = "";
+    let mut x = 0;
+    for p in pieces(text) {
+        match p {
+            Piece::Link(url) => link = url,
+            Piece::Text(_, n) => {
+                x += n;
+                if x > col {
+                    return web_url(link).then(|| link.to_owned());
+                }
+            }
+            Piece::Style(_) => (),
+        }
+    }
+    None
 }
 
 /// A run of all-space or all-non-space graphemes, with any styles inside it.
@@ -324,8 +418,9 @@ pub(super) fn styled_lines(text: &str, width: usize) -> Vec<String> {
     let pieces = pieces(&text);
     let mut rows = Vec::new();
     let mut style = "";
+    let mut link = "";
     for logical in pieces.split(|p| matches!(p, Piece::Text("\n", _))) {
-        wrap_line(logical, width, &mut style, &mut rows);
+        wrap_line(logical, width, &mut style, &mut link, &mut rows);
     }
     while rows.last().is_some_and(|l| l.is_empty()) {
         rows.pop();
@@ -334,12 +429,18 @@ pub(super) fn styled_lines(text: &str, width: usize) -> Vec<String> {
 }
 
 /// Wrap one logical line into `rows`, carrying the active `style` across lines.
-fn wrap_line<'a>(logical: &[Piece<'a>], width: usize, style: &mut &'a str, rows: &mut Vec<String>) {
+fn wrap_line<'a>(
+    logical: &[Piece<'a>],
+    width: usize,
+    style: &mut &'a str,
+    link: &mut &'a str,
+    rows: &mut Vec<String>,
+) {
     let plain: String = logical
         .iter()
         .filter_map(|p| match p {
             Piece::Text(g, _) => Some(*g),
-            Piece::Style(_) => None,
+            Piece::Style(_) | Piece::Link(_) => None,
         })
         .collect();
     let indent = Some(hanging_indent(&plain))
@@ -349,26 +450,40 @@ fn wrap_line<'a>(logical: &[Piece<'a>], width: usize, style: &mut &'a str, rows:
     if !style.is_empty() {
         let _ = write!(line, "\x1b{style}m");
     }
+    if !link.is_empty() {
+        let _ = write!(line, "{LINK}{link}\x07");
+    }
     let mut col = 0;
-    let break_line = |line: &mut String, col: &mut usize, style: &str, rows: &mut Vec<String>| {
-        line.truncate(line.trim_end_matches(' ').len());
-        if !style.is_empty() {
-            line.push_str("\x1b[0m");
-        }
-        rows.push(std::mem::take(line));
-        line.push_str(&" ".repeat(indent));
-        if !style.is_empty() {
-            let _ = write!(line, "\x1b{style}m");
-        }
-        *col = indent;
-    };
+    let break_line =
+        |line: &mut String, col: &mut usize, style: &str, link: &str, rows: &mut Vec<String>| {
+            line.truncate(line.trim_end_matches(' ').len());
+            if !link.is_empty() {
+                line.push_str(CLOSE);
+            }
+            if !style.is_empty() {
+                line.push_str("\x1b[0m");
+            }
+            rows.push(std::mem::take(line));
+            line.push_str(&" ".repeat(indent));
+            if !style.is_empty() {
+                let _ = write!(line, "\x1b{style}m");
+            }
+            if !link.is_empty() {
+                let _ = write!(line, "{LINK}{link}\x07");
+            }
+            *col = indent;
+        };
     for word in words(logical) {
         let wraps = col + word.cells > width && col > indent;
         if wraps {
-            break_line(&mut line, &mut col, style, rows);
+            break_line(&mut line, &mut col, style, link, rows);
         }
         for p in word.pieces {
             match p {
+                Piece::Link(url) => {
+                    *link = url;
+                    let _ = write!(line, "{LINK}{url}\x07");
+                }
                 Piece::Style(code) => {
                     *style = if *code == "[0" { "" } else { code };
                     line.push('\x1b');
@@ -378,13 +493,16 @@ fn wrap_line<'a>(logical: &[Piece<'a>], width: usize, style: &mut &'a str, rows:
                 Piece::Text(" ", _) if wraps && !word.visible => {}
                 Piece::Text(g, n) => {
                     if col + n > width && col > 0 {
-                        break_line(&mut line, &mut col, style, rows);
+                        break_line(&mut line, &mut col, style, link, rows);
                     }
                     line.push_str(g);
                     col += n;
                 }
             }
         }
+    }
+    if !link.is_empty() {
+        line.push_str(CLOSE);
     }
     if !style.is_empty() && !line.is_empty() {
         line.push_str("\x1b[0m");

@@ -256,7 +256,7 @@ fn show_help() {
         status(&format!("  {name:<12} {desc}"));
     }
     status(
-        "Ctrl+R search · Ctrl+S stash · Ctrl+_ undo · Ctrl+Y yank\n!command run locally · Ctrl+X Ctrl+B background shell\n↑↓ select/history · Tab model · Shift+Tab effort · Tab completes slash commands\nAlt+Enter newline · Ctrl+Enter steers with draft or next queued message · @ file · Ctrl+V image · Ctrl+O expand tools · Ctrl+T subagents · Ctrl+B shells · Alt+1-9 open running agent · PgUp/PgDn scroll\nEnter queues messages (slash commands run at once) · Esc stops this turn · Ctrl+C clears draft or quits if empty · Ctrl+D exits on empty input",
+        "F2 click web link · Ctrl+R search · Ctrl+S stash · Ctrl+_ undo · Ctrl+Y yank\n!command run locally · Ctrl+X Ctrl+B background shell\n↑↓ select/history · Tab model · Shift+Tab effort · Tab completes slash commands\nAlt+Enter newline · Ctrl+Enter steers with draft or next queued message · @ file · Ctrl+V image · Ctrl+O expand tools · Ctrl+T subagents · Ctrl+B shells · Alt+1-9 open running agent · PgUp/PgDn scroll\nEnter queues messages (slash commands run at once) · Esc stops this turn · Ctrl+C clears draft or quits if empty · Ctrl+D exits on empty input",
     );
 }
 

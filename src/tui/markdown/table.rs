@@ -1,24 +1,14 @@
 //! Render GFM tables inside the reply gutter without counting SGR bytes as text.
 use super::{
     super::editor::{RULE, strong},
-    paint, styled_lines, theme,
+    cells, paint, styled_lines, theme,
 };
 use pulldown_cmark::Alignment;
-use unicode_width::UnicodeWidthStr;
 
 pub(super) struct Table {
     pub before: String,
     pub rows: Vec<Vec<String>>,
     align: Vec<Alignment>,
-}
-
-fn cells(s: &str) -> usize {
-    let mut chunks = s.split('\x1b');
-    chunks.next().unwrap_or_default().width()
-        + chunks
-            .filter_map(|part| part.split_once('m'))
-            .map(|(_, text)| text.width())
-            .sum::<usize>()
 }
 
 impl Table {
